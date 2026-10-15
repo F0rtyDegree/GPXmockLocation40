@@ -1,7 +1,7 @@
-name: gpx_mock_location
-description: "A new Flutter project."
+name: gpx_mock_player_40
+description: "GPX mock Player 40"
 publish_to: 'none'
-version: 0.1.0
+version: 1.0.0
 
 environment:
   sdk: ^3.9.0
@@ -24,6 +24,14 @@ dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^5.0.0
+  flutter_launcher_icons: ^0.14.4
 
 flutter:
   uses-material-design: true
+
+flutter_launcher_icons:
+  android: true
+  image_path: "web/android-chrome-512x512.png"
+  macos:
+    generate: true
+    image_path: "web/android-chrome-512x512.png"

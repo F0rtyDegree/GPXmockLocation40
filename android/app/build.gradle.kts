@@ -6,7 +6,7 @@ plugins {
 }
 
 android {
-    namespace = "by.fortydegree.gpxmocklocation40"
+    namespace = "by.fortydegree.gpxmockplayer40"
     compileSdk = 36
     ndkVersion = flutter.ndkVersion
 
@@ -17,7 +17,7 @@ android {
 
     defaultConfig {
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
-        applicationId = "by.fortydegree.gpxmocklocation40"
+        applicationId = "by.fortydegree.gpxmockplayer40"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = 24

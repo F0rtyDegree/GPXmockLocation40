@@ -42,7 +42,7 @@ class MyApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp.router(
       routerConfig: _router,
-      title: 'GPX Viewer',
+      title: 'GPX mock Player 40',
       theme: ThemeData(
         primarySwatch: Colors.blue,
       ),

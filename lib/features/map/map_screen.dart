@@ -42,8 +42,62 @@ class _MapScreenState extends State<MapScreen> {
   bool _useTrackSpeed = false;
   bool _trackHasTimeData = false;
   DateTime? _simulationStartTime;
+  Duration? _initialTrackOffset;
+  Duration _currentTrackTimeOffset = Duration.zero;
+  Duration _editTimeOffset = Duration.zero;
+  Duration? _trackDuration;
+
+  bool _autoCenterEnabled = true;
 
   final Distance _distance = const Distance();
+
+  static String _stateKey(String routeName) => 'track_state_$routeName';
+
+  Future<void> _loadTrackState() async {
+    if (widget.route.points.isEmpty) return;
+    final prefs = await SharedPreferences.getInstance();
+    final key = _stateKey(widget.route.name);
+    if (!prefs.containsKey('${key}_segmentIndex')) return;
+    if (!mounted) return;
+
+    setState(() {
+      _currentSegmentIndex = prefs.getInt('${key}_segmentIndex') ?? 0;
+      _distanceCoveredOnSegment =
+          prefs.getDouble('${key}_distanceOnSegment') ?? 0.0;
+      _currentTrackTimeOffset = Duration(
+        milliseconds: prefs.getInt('${key}_trackTimeOffset') ?? 0,
+      );
+      _editTimeOffset = Duration(
+        milliseconds: prefs.getInt('${key}_editTimeOffset') ?? 0,
+      );
+      final lat = prefs.getDouble('${key}_lat');
+      final lon = prefs.getDouble('${key}_lon');
+      if (lat != null && lon != null) {
+        _currentLocation = LatLng(lat, lon);
+      }
+      _currentAltitude = prefs.getDouble('${key}_alt') ?? _currentAltitude;
+      _currentBearing = prefs.getDouble('${key}_bearing') ?? _currentBearing;
+      _currentSatellites = prefs.getInt('${key}_satellites') ?? _currentSatellites;
+    });
+  }
+
+  Future<void> _saveTrackState() async {
+    if (widget.route.points.isEmpty) return;
+    final prefs = await SharedPreferences.getInstance();
+    final key = _stateKey(widget.route.name);
+    await prefs.setInt('${key}_segmentIndex', _currentSegmentIndex);
+    await prefs.setDouble('${key}_distanceOnSegment', _distanceCoveredOnSegment);
+    await prefs.setInt(
+        '${key}_trackTimeOffset', _currentTrackTimeOffset.inMilliseconds);
+    await prefs.setInt('${key}_editTimeOffset', _editTimeOffset.inMilliseconds);
+    if (_currentLocation != null) {
+      await prefs.setDouble('${key}_lat', _currentLocation!.latitude);
+      await prefs.setDouble('${key}_lon', _currentLocation!.longitude);
+    }
+    if (_currentAltitude != null) await prefs.setDouble('${key}_alt', _currentAltitude!);
+    if (_currentBearing != null) await prefs.setDouble('${key}_bearing', _currentBearing!);
+    if (_currentSatellites != null) await prefs.setInt('${key}_satellites', _currentSatellites!);
+  }
 
   @override
   void initState() {
@@ -59,6 +113,14 @@ class _MapScreenState extends State<MapScreen> {
 
       // A track has time data if all points have a non-null time.
       _trackHasTimeData = widget.route.points.every((p) => p.wpt.time != null);
+
+      if (_trackHasTimeData) {
+        final start = widget.route.points.first.wpt.time!;
+        final end = widget.route.points.last.wpt.time!;
+        _trackDuration = end.difference(start);
+      }
+
+      _loadTrackState();
     }
   }
 
@@ -81,6 +143,7 @@ class _MapScreenState extends State<MapScreen> {
   @override
   void dispose() {
     _simulationTimer?.cancel();
+    _saveTrackState();
     super.dispose();
   }
 
@@ -93,6 +156,12 @@ class _MapScreenState extends State<MapScreen> {
   }
 
   void _centerMap() {
+    if (!mounted) return;
+    
+    setState(() {
+      _autoCenterEnabled = true;
+    });
+
     if (_isSimulating && _currentLocation != null) {
       _mapController.move(_currentLocation!, _mapController.camera.zoom);
     } else if (widget.route.points.isNotEmpty) {
@@ -102,6 +171,14 @@ class _MapScreenState extends State<MapScreen> {
           padding: const EdgeInsets.all(50.0),
         ),
       );
+    }
+  }
+
+  void _handleMapPositionChanged(MapCamera camera, bool hasGesture) {
+    if (hasGesture && _autoCenterEnabled && mounted) {
+      setState(() {
+        _autoCenterEnabled = false;
+      });
     }
   }
 
@@ -131,81 +208,105 @@ class _MapScreenState extends State<MapScreen> {
   }
 
   void _timeBasedSimulationTick(Timer timer) {
-    if (!mounted || _simulationStartTime == null || !_isSimulating) {
+    if (!mounted || _simulationStartTime == null || _initialTrackOffset == null || _trackDuration == null) {
       timer.cancel();
       return;
     }
 
-    final routePoints = widget.route.points;
-    // This assumes the first point has a time, which is checked by _trackHasTimeData
-    final trackStartTime = routePoints.first.wpt.time!;
-    final elapsedRealTime = DateTime.now().difference(_simulationStartTime!);
-    final currentTargetTrackTime = trackStartTime.add(elapsedRealTime);
+    final elapsed = DateTime.now().difference(_simulationStartTime!);
+    final newOffset = _initialTrackOffset! + elapsed;
 
-    // Find the current segment index based on the elapsed time
-    while (_currentSegmentIndex < routePoints.length - 2 &&
-          (routePoints[_currentSegmentIndex + 1].wpt.time?.isBefore(currentTargetTrackTime) ?? false)) {
-      _currentSegmentIndex++;
-    }
-    
-    // End of simulation
-    if (currentTargetTrackTime.isAfter(routePoints.last.wpt.time!)) {
+    if (newOffset >= _trackDuration!) {
       _simulationTimer?.cancel();
-      final lastWaypoint = routePoints.last;
-      final lastLocation = LatLng(lastWaypoint.wpt.lat!, lastWaypoint.wpt.lon!);
-
-      setState(() {
-        _isSimulating = false;
-        _currentLocation = lastLocation;
-        _currentSegmentIndex = routePoints.length - 1; // Mark as finished
-        _currentSpeedKmph = 0.0;
-      });
-
-      _setMockLocation(
-          lastLocation, 0, lastWaypoint.wpt.ele ?? 0, _currentBearing ?? 0, _currentSatellites ?? 23);
+      final last = widget.route.points.last;
+      final lastLocation = LatLng(last.wpt.lat!, last.wpt.lon!);
+      if (mounted) {
+        setState(() {
+          _isSimulating = false;
+          _currentTrackTimeOffset = _trackDuration!;
+          _currentLocation = lastLocation;
+          _currentSpeedKmph = 0.0;
+          _simulationStartTime = null;
+        });
+      }
+      _setMockLocation(lastLocation, 0, last.wpt.ele ?? 0, _currentBearing ?? 0, _currentSatellites ?? 23);
       return;
     }
 
-    final p1 = routePoints[_currentSegmentIndex];
-    final p2 = routePoints[_currentSegmentIndex + 1];
+    _seekToTrackTime(newOffset);
+  }
 
-    final segmentStartTime = p1.wpt.time!;
-    final segmentEndTime = p2.wpt.time!;
-    final segmentDuration = segmentEndTime.difference(segmentStartTime);
+  void _seekToTrackTime(Duration offset) {
+    final points = widget.route.points;
+    if (points.length < 2 || !_trackHasTimeData || _trackDuration == null) return;
 
-    double t = 0.0; // Interpolation factor
-    if (segmentDuration.inMilliseconds > 0) {
-      t = currentTargetTrackTime.difference(segmentStartTime).inMilliseconds / segmentDuration.inMilliseconds;
+    final clamped = Duration(
+      milliseconds: offset.inMilliseconds.clamp(0, _trackDuration!.inMilliseconds),
+    );
+    final trackStart = points.first.wpt.time!;
+    final targetTime = trackStart.add(clamped);
+
+    int idx = 0;
+    while (idx < points.length - 2 &&
+        (points[idx + 1].wpt.time?.isBefore(targetTime) ?? false)) {
+      idx++;
+    }
+
+    final p1 = points[idx];
+    final p2 = points[idx + 1];
+    final segStart = p1.wpt.time!;
+    final segEnd = p2.wpt.time!;
+    final segDur = segEnd.difference(segStart);
+
+    double t = 0.0;
+    if (segDur.inMilliseconds > 0) {
+      t = targetTime.difference(segStart).inMilliseconds / segDur.inMilliseconds;
     }
     t = t.clamp(0.0, 1.0);
 
-    final startPoint = LatLng(p1.wpt.lat!, p1.wpt.lon!);
-    final endPoint = LatLng(p2.wpt.lat!, p2.wpt.lon!);
-
-    final newLat = startPoint.latitude + (endPoint.latitude - startPoint.latitude) * t;
-    final newLon = startPoint.longitude + (endPoint.longitude - startPoint.longitude) * t;
+    final sp = LatLng(p1.wpt.lat!, p1.wpt.lon!);
+    final ep = LatLng(p2.wpt.lat!, p2.wpt.lon!);
+    final newLat = sp.latitude + (ep.latitude - sp.latitude) * t;
+    final newLon = sp.longitude + (ep.longitude - sp.longitude) * t;
     final newLocation = LatLng(newLat, newLon);
 
-    final distance = _distance(startPoint, endPoint);
-    final speedMps = (segmentDuration.inSeconds > 0) ? distance / segmentDuration.inSeconds : 0.0;
-    final speedKmph = speedMps * 3.6;
+    final segDistance = _distance(sp, ep);
+    final segSeconds = segDur.inSeconds;
+    final speedKmph = segSeconds > 0 ? (segDistance / segSeconds) * 3.6 : 0.0;
 
     final newAltitude = p1.wpt.ele ?? 234.0;
     final newBearing = p1.course ?? _currentBearing ?? 0.0;
     final newSatellites = p1.satellites ?? _currentSatellites ?? 23;
 
-    setState(() {
-      _currentLocation = newLocation;
-      _currentAltitude = newAltitude;
-      _currentBearing = newBearing;
-      _currentSatellites = newSatellites;
-      _currentSpeedKmph = speedKmph;
-    });
+    if (mounted) {
+      setState(() {
+        _currentTrackTimeOffset = clamped;
+        _currentSegmentIndex = idx;
+        _currentLocation = newLocation;
+        _currentAltitude = newAltitude;
+        _currentBearing = newBearing;
+        _currentSatellites = newSatellites;
+        _currentSpeedKmph = speedKmph;
+      });
+    }
 
     _setMockLocation(newLocation, speedKmph, newAltitude, newBearing, newSatellites);
-    _mapController.move(newLocation, _mapController.camera.zoom);
-  }
 
+    if (_autoCenterEnabled) {
+      _mapController.move(newLocation, _mapController.camera.zoom);
+    }
+  }
+  void _nudgeTime(Duration delta) {
+    if (_trackDuration == null) return;
+    var target = _currentTrackTimeOffset + delta;
+    if (target < Duration.zero) target = Duration.zero;
+    if (target > _trackDuration!) target = _trackDuration!;
+    _seekToTrackTime(target);
+    if (_isSimulating) {
+      _initialTrackOffset = _currentTrackTimeOffset;
+      _simulationStartTime = DateTime.now();
+    }
+  }
   void _fixedSpeedSimulationTick(Timer timer) {
     if (!mounted) {
       timer.cancel();
@@ -217,10 +318,12 @@ class _MapScreenState extends State<MapScreen> {
       final lastWaypoint = widget.route.points.last;
       final lastLocation = LatLng(lastWaypoint.wpt.lat!, lastWaypoint.wpt.lon!);
 
-      setState(() {
-        _isSimulating = false;
-        _currentLocation = lastLocation;
-      });
+      if (mounted) {
+        setState(() {
+          _isSimulating = false;
+          _currentLocation = lastLocation;
+        });
+      }
 
       _setMockLocation(
           lastLocation, 
@@ -245,28 +348,10 @@ class _MapScreenState extends State<MapScreen> {
 
     double t = totalSegmentDistance > 0 ? _distanceCoveredOnSegment / totalSegmentDistance : 1.0;
 
-    while (t >= 1.0 && _currentSegmentIndex < widget.route.points.length - 1) {
+    while (t >= 1.0 && _currentSegmentIndex < widget.route.points.length - 2) {
         final coveredOnPrev = totalSegmentDistance;
         _distanceCoveredOnSegment -= coveredOnPrev;
         _currentSegmentIndex++;
-
-        if (_currentSegmentIndex >= widget.route.points.length - 1) {
-            final endLocation = LatLng(widget.route.points.last.wpt.lat!, widget.route.points.last.wpt.lon!);
-            _setMockLocation(
-                endLocation, 
-                0, 
-                widget.route.points.last.wpt.ele ?? 0,
-                _currentBearing ?? 0,
-                _currentSatellites ?? 23
-            );
-            _simulationTimer?.cancel();
-            setState(() {
-              _currentLocation = endLocation;
-              _isSimulating = false;
-              _currentSpeedKmph = 0.0;
-            });
-            return;
-        }
 
         final newStartWpt = widget.route.points[_currentSegmentIndex];
         final newEndWpt = widget.route.points[_currentSegmentIndex + 1];
@@ -274,6 +359,26 @@ class _MapScreenState extends State<MapScreen> {
         t = newTotalDist > 0 ? _distanceCoveredOnSegment / newTotalDist : 1.0;
     }
     
+    if (_currentSegmentIndex >= widget.route.points.length - 1) {
+        final endLocation = LatLng(widget.route.points.last.wpt.lat!, widget.route.points.last.wpt.lon!);
+        _setMockLocation(
+            endLocation, 
+            0, 
+            widget.route.points.last.wpt.ele ?? 0,
+            _currentBearing ?? 0,
+            _currentSatellites ?? 23
+        );
+        _simulationTimer?.cancel();
+        if (mounted) {
+          setState(() {
+            _currentLocation = endLocation;
+            _isSimulating = false;
+            _currentSpeedKmph = 0.0;
+          });
+        }
+        return;
+    }
+
     final currentStartWpt = widget.route.points[_currentSegmentIndex];
     final currentEndWpt = widget.route.points[_currentSegmentIndex + 1];
     
@@ -288,16 +393,21 @@ class _MapScreenState extends State<MapScreen> {
     final newBearing = currentStartWpt.course ?? _currentBearing ?? 0.0;
     final newSatellites = currentStartWpt.satellites ?? _currentSatellites ?? 23;
 
-    setState(() {
-      _currentLocation = newLocation;
-      _currentAltitude = newAltitude;
-      _currentBearing = newBearing;
-      _currentSatellites = newSatellites;
-      _currentSpeedKmph = _simulationSpeedKmph;
-    });
+    if (mounted) {
+      setState(() {
+        _currentLocation = newLocation;
+        _currentAltitude = newAltitude;
+        _currentBearing = newBearing;
+        _currentSatellites = newSatellites;
+        _currentSpeedKmph = _simulationSpeedKmph;
+      });
+    }
 
     _setMockLocation(newLocation, _simulationSpeedKmph, newAltitude, newBearing, newSatellites);
-    _mapController.move(newLocation, _mapController.camera.zoom);
+    
+    if (_autoCenterEnabled) {
+      _mapController.move(newLocation, _mapController.camera.zoom);
+    }
   }
 
   void _startStopSimulation() {
@@ -306,6 +416,13 @@ class _MapScreenState extends State<MapScreen> {
     if (_isSimulating) {
       // PAUSE
       _simulationTimer?.cancel();
+      if (_useTrackSpeed && _trackHasTimeData && _simulationStartTime != null) {
+        final elapsed = DateTime.now().difference(_simulationStartTime!);
+        _currentTrackTimeOffset = (_initialTrackOffset ?? Duration.zero) + elapsed;
+        if (_trackDuration != null && _currentTrackTimeOffset > _trackDuration!) {
+          _currentTrackTimeOffset = _trackDuration!;
+        }
+      }
       if (_currentLocation != null) {
         _setMockLocation(
           _currentLocation!,
@@ -315,30 +432,25 @@ class _MapScreenState extends State<MapScreen> {
           _currentSatellites ?? 23,
         );
       }
-      setState(() {
-        _isSimulating = false;
-        _currentSpeedKmph = 0.0;
-      });
+      if (mounted) {
+        setState(() {
+          _isSimulating = false;
+          _currentSpeedKmph = 0.0;
+          _simulationStartTime = null;
+        });
+      }
     } else {
-      // PLAY (Restart simulation from the beginning)
-      _currentSegmentIndex = 0;
-      _distanceCoveredOnSegment = 0.0;
-      final firstPoint = widget.route.points.first;
-      setState(() {
-        _currentLocation = LatLng(firstPoint.wpt.lat!, firstPoint.wpt.lon!);
-        _currentAltitude = firstPoint.wpt.ele ?? 0.0;
-        _currentBearing = firstPoint.course ?? 0.0;
-        _currentSatellites = firstPoint.satellites ?? 23;
-      });
-
+      // PLAY (продолжаем с текущей позиции, без сброса)
       if (_useTrackSpeed && _trackHasTimeData) {
         _simulationStartTime = DateTime.now();
+        _initialTrackOffset = _currentTrackTimeOffset;
       }
-      
-      setState(() {
-        _isSimulating = true;
-      });
-
+      if (mounted) {
+        setState(() {
+          _isSimulating = true;
+          _autoCenterEnabled = true;
+        });
+      }
       _simulationTimer?.cancel();
       _simulationTimer = Timer.periodic(
         const Duration(seconds: 1),
@@ -346,7 +458,7 @@ class _MapScreenState extends State<MapScreen> {
       );
     }
   }
-  
+
   void _showSpeedInputDialog() {
     final TextEditingController speedController =
         TextEditingController(text: _simulationSpeedKmph.toStringAsFixed(0));
@@ -397,13 +509,15 @@ class _MapScreenState extends State<MapScreen> {
                   child: const Text('OK'),
                   onPressed: () {
                     final double? newSpeed = double.tryParse(speedController.text);
-                    setState(() {
-                      _useTrackSpeed = dialogUseTrackSpeed;
-                      if (!_useTrackSpeed && newSpeed != null && newSpeed > 0) {
-                        _simulationSpeedKmph = newSpeed;
-                      }
-                      _savePreferences();
-                    });
+                    if(mounted) {
+                      setState(() {
+                        _useTrackSpeed = dialogUseTrackSpeed;
+                        if (!_useTrackSpeed && newSpeed != null && newSpeed > 0) {
+                          _simulationSpeedKmph = newSpeed;
+                        }
+                        _savePreferences();
+                      });
+                    }
                     Navigator.of(context).pop();
                   },
                 ),
@@ -414,7 +528,87 @@ class _MapScreenState extends State<MapScreen> {
       },
     );
   }
+  String _formatDuration(Duration d) {
+    final h = d.inHours;
+    final m = d.inMinutes.remainder(60);
+    final s = d.inSeconds.remainder(60);
+    if (h > 0) {
+      return '${h.toString().padLeft(2, '0')}:${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
+    }
+    return '${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
+  }
 
+  Duration? _parseDuration(String text) {
+    final parts = text.trim().split(':');
+    if (parts.length == 3) {
+      final h = int.tryParse(parts[0]);
+      final m = int.tryParse(parts[1]);
+      final s = int.tryParse(parts[2]);
+      if (h != null && m != null && s != null && m < 60 && s < 60) {
+        return Duration(hours: h, minutes: m, seconds: s);
+      }
+    } else if (parts.length == 2) {
+      final m = int.tryParse(parts[0]);
+      final s = int.tryParse(parts[1]);
+      if (m != null && s != null && s < 60) {
+        return Duration(minutes: m, seconds: s);
+      }
+    }
+    return null;
+  }
+
+  void _showTimeInputDialog() {
+    if (!_trackHasTimeData || _trackDuration == null) return;
+
+    final controller = TextEditingController(
+      text: _formatDuration(_editTimeOffset),
+    );
+
+    showDialog(
+      context: context,
+      builder: (context) {
+        return AlertDialog(
+          title: const Text('Время трека'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              TextField(
+                controller: controller,
+                autofocus: true,
+                keyboardType: TextInputType.datetime,
+                decoration: const InputDecoration(
+                  labelText: 'Время от начала (HH:MM:SS)',
+                ),
+              ),
+              const SizedBox(height: 12),
+              Text('Длительность: ${_formatDuration(_trackDuration!)}'),
+            ],
+          ),
+          actions: [
+            TextButton(
+              child: const Text('Отмена'),
+              onPressed: () => Navigator.of(context).pop(),
+            ),
+            TextButton(
+              child: const Text('OK'),
+              onPressed: () {
+                final parsed = _parseDuration(controller.text);
+                Navigator.of(context).pop();
+                if (parsed == null) return;
+                _editTimeOffset = parsed;
+                _seekToTrackTime(parsed);
+                if (_isSimulating) {
+                  _initialTrackOffset = _currentTrackTimeOffset;
+                  _simulationStartTime = DateTime.now();
+                }
+              },
+            ),
+          ],
+        );
+      },
+    );
+  }
   @override
   Widget build(BuildContext context) {
     final routeLatLngs = widget.route.points.map((p) => LatLng(p.wpt.lat!, p.wpt.lon!)).toList();
@@ -435,7 +629,7 @@ class _MapScreenState extends State<MapScreen> {
         title: Text(widget.route.name),
         actions: [
           IconButton(
-            icon: const Icon(Icons.center_focus_strong),
+            icon: Icon(_autoCenterEnabled ? Icons.gps_fixed : Icons.gps_not_fixed),
             onPressed: _centerMap,
             tooltip: 'Центрировать',
           )
@@ -451,6 +645,7 @@ class _MapScreenState extends State<MapScreen> {
               onMapReady: () {
                 Future.delayed(const Duration(milliseconds: 200), _centerMap);
               },
+              onPositionChanged: _handleMapPositionChanged,
             ),
             children: [
               TileLayer(
@@ -493,23 +688,63 @@ class _MapScreenState extends State<MapScreen> {
           Positioned(
             top: MediaQuery.of(context).padding.top + 16.0,
             left: 16,
-            child: Material(
-              color: Theme.of(context).cardColor,
-              elevation: 4.0,
-              borderRadius: BorderRadius.circular(8.0),
-              child: InkWell(
-                borderRadius: BorderRadius.circular(8.0),
-                onTap: _showSpeedInputDialog,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 12.0, vertical: 8.0),
-                  child: Text(
-                    speedLabel,
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.bold),
-                  ),
+            child: Row(
+              children: [
+                _buildPanel(
+                  context,
+                  label: speedLabel,
+                  onTap: _showSpeedInputDialog,
                 ),
-              ),
+                if (_trackHasTimeData && _useTrackSpeed) ...[
+                  const SizedBox(width: 8),
+                  _buildPanel(
+                    context,
+                    label: _formatDuration(_currentTrackTimeOffset),
+                    onTap: _showTimeInputDialog,
+                  ),
+                ],
+              ],
             ),
           ),
+          if (_trackHasTimeData && _useTrackSpeed && _trackDuration != null)
+            Positioned(
+              right: 0,
+              top: 0,
+              bottom: 210,
+              width: 48,
+              child: Column(
+                children: [
+                  IconButton(
+                    icon: const Icon(Icons.add),
+                    onPressed: () => _nudgeTime(const Duration(minutes: 1)),
+                  ),
+                  Expanded(
+                    child: RotatedBox(
+                      quarterTurns: 3,
+                      child: Slider(
+                        value: _currentTrackTimeOffset.inMilliseconds
+                            .toDouble()
+                            .clamp(0, _trackDuration!.inMilliseconds.toDouble()),
+                        min: 0,
+                        max: _trackDuration!.inMilliseconds.toDouble(),
+                        onChanged: (v) {
+                          final newOffset = Duration(milliseconds: v.round());
+                          _seekToTrackTime(newOffset);
+                          if (_isSimulating) {
+                            _initialTrackOffset = _currentTrackTimeOffset;
+                            _simulationStartTime = DateTime.now();
+                          }
+                        },
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.remove),
+                    onPressed: () => _nudgeTime(const Duration(minutes: -1)),
+                  ),
+                ],
+              ),
+            ),
         ],
       ),
       floatingActionButton: Column(
@@ -535,15 +770,28 @@ class _MapScreenState extends State<MapScreen> {
             tooltip: 'Отдалить',
             child: const Icon(Icons.remove),
           ),
-          const SizedBox(height: 10),
-          FloatingActionButton(
-            heroTag: "btn_center",
-            onPressed: _centerMap,
-            tooltip: 'Центрировать',
-            child: const Icon(Icons.my_location),
-          ),
         ],
       ),
     );
   }
+
+  Widget _buildPanel(BuildContext context, {required String label, required VoidCallback onTap}) {
+    return Material(
+      color: Theme.of(context).cardColor,
+      elevation: 4.0,
+      borderRadius: BorderRadius.circular(8.0),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(8.0),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12.0, vertical: 8.0),
+          child: Text(
+            label,
+            style: Theme.of(context).textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.bold),
+          ),
+        ),
+      ),
+    );
+  }
+
 }

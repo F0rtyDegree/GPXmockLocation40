@@ -1,4 +1,4 @@
-package by.fortydegree.gpxmocklocation40
+package by.fortydegree.gpxmockplayer40
 
 import android.content.Context
 import android.location.Location
