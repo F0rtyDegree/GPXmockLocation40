@@ -23,6 +23,7 @@ class _MapScreenState extends State<MapScreen> {
   static const _platform = MethodChannel('com.example.gpx_mock_location/mock_location');
   static const _prefSpeedKey = 'simulation_speed_kmph';
   static const _prefUseTrackSpeedKey = 'use_track_speed';
+  static const _prefMultiplierKey = 'speed_multiplier';
 
   final MapController _mapController = MapController();
   
@@ -40,6 +41,7 @@ class _MapScreenState extends State<MapScreen> {
   double _simulationSpeedKmph = 5.0;
   double _currentSpeedKmph = 0.0;
   bool _useTrackSpeed = false;
+  double _speedMultiplier = 1.0;
   bool _trackHasTimeData = false;
   DateTime? _simulationStartTime;
   Duration? _initialTrackOffset;
@@ -130,6 +132,7 @@ class _MapScreenState extends State<MapScreen> {
       setState(() {
         _simulationSpeedKmph = prefs.getDouble(_prefSpeedKey) ?? 5.0;
         _useTrackSpeed = prefs.getBool(_prefUseTrackSpeedKey) ?? false;
+        _speedMultiplier = prefs.getDouble(_prefMultiplierKey) ?? 1.0;
       });
     }
   }
@@ -138,6 +141,7 @@ class _MapScreenState extends State<MapScreen> {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setDouble(_prefSpeedKey, _simulationSpeedKmph);
     await prefs.setBool(_prefUseTrackSpeedKey, _useTrackSpeed);
+    await prefs.setDouble(_prefMultiplierKey, _speedMultiplier);
   }
 
   @override
@@ -214,7 +218,8 @@ class _MapScreenState extends State<MapScreen> {
     }
 
     final elapsed = DateTime.now().difference(_simulationStartTime!);
-    final newOffset = _initialTrackOffset! + elapsed;
+    final scaledMs = (elapsed.inMilliseconds * _speedMultiplier).round();
+    final newOffset = _initialTrackOffset! + Duration(milliseconds: scaledMs);
 
     if (newOffset >= _trackDuration!) {
       _simulationTimer?.cancel();
@@ -418,7 +423,8 @@ class _MapScreenState extends State<MapScreen> {
       _simulationTimer?.cancel();
       if (_useTrackSpeed && _trackHasTimeData && _simulationStartTime != null) {
         final elapsed = DateTime.now().difference(_simulationStartTime!);
-        _currentTrackTimeOffset = (_initialTrackOffset ?? Duration.zero) + elapsed;
+        final scaledMs = (elapsed.inMilliseconds * _speedMultiplier).round();
+        _currentTrackTimeOffset = (_initialTrackOffset ?? Duration.zero) + Duration(milliseconds: scaledMs);
         if (_trackDuration != null && _currentTrackTimeOffset > _trackDuration!) {
           _currentTrackTimeOffset = _trackDuration!;
         }
@@ -464,6 +470,7 @@ class _MapScreenState extends State<MapScreen> {
         TextEditingController(text: _simulationSpeedKmph.toStringAsFixed(0));
     
     bool dialogUseTrackSpeed = _useTrackSpeed;
+    double dialogMultiplier = _speedMultiplier;
 
     showDialog(
       context: context,
@@ -496,8 +503,31 @@ class _MapScreenState extends State<MapScreen> {
                     enabled: !dialogUseTrackSpeed,
                     keyboardType: const TextInputType.numberWithOptions(decimal: true),
                     decoration: const InputDecoration(labelText: 'Скорость в км/ч'),
-                    autofocus: true,
+                    autofocus: !dialogUseTrackSpeed,
                   ),
+                  if (dialogUseTrackSpeed) ...[
+                    const SizedBox(height: 12),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: <Widget>[
+                        const Text('Коэффициент'),
+                        DropdownButton<double>(
+                          value: dialogMultiplier,
+                          items: List.generate(10, (i) => (i + 1).toDouble())
+                              .map((v) => DropdownMenuItem<double>(
+                                    value: v,
+                                    child: Text('x${v.toInt()}'),
+                                  ))
+                              .toList(),
+                          onChanged: (v) {
+                            setDialogState(() {
+                              dialogMultiplier = v ?? 1.0;
+                            });
+                          },
+                        ),
+                      ],
+                    ),
+                  ],
                 ],
               ),
               actions: <Widget>[
@@ -512,6 +542,7 @@ class _MapScreenState extends State<MapScreen> {
                     if(mounted) {
                       setState(() {
                         _useTrackSpeed = dialogUseTrackSpeed;
+                        _speedMultiplier = dialogMultiplier;
                         if (!_useTrackSpeed && newSpeed != null && newSpeed > 0) {
                           _simulationSpeedKmph = newSpeed;
                         }
@@ -616,9 +647,12 @@ class _MapScreenState extends State<MapScreen> {
     String speedLabel;
     if (_isSimulating) {
       speedLabel = '${_currentSpeedKmph.toStringAsFixed(0)} км/ч';
+      if (_useTrackSpeed && _speedMultiplier != 1.0) {
+        speedLabel = '$speedLabel x${_speedMultiplier.toInt()}';
+      }
     } else {
       if (_useTrackSpeed && _trackHasTimeData) {
-        speedLabel = '0 км/ч';
+        speedLabel = _speedMultiplier == 1.0 ? 'Трек' : 'Трек x${_speedMultiplier.toInt()}';
       } else {
         speedLabel = '${_simulationSpeedKmph.toStringAsFixed(0)} км/ч';
       }
