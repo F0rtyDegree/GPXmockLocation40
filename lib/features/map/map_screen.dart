@@ -720,8 +720,8 @@ class _MapScreenState extends State<MapScreen> {
             ],
           ),
           Positioned(
-            top: MediaQuery.of(context).padding.top + 16.0,
-            left: 16,
+            top: 0,
+            left: 0,
             child: Row(
               children: [
                 _buildPanel(
@@ -730,7 +730,7 @@ class _MapScreenState extends State<MapScreen> {
                   onTap: _showSpeedInputDialog,
                 ),
                 if (_trackHasTimeData && _useTrackSpeed) ...[
-                  const SizedBox(width: 8),
+                  const SizedBox(width: 4),
                   _buildPanel(
                     context,
                     label: _formatDuration(_currentTrackTimeOffset),
@@ -811,8 +811,8 @@ class _MapScreenState extends State<MapScreen> {
 
   Widget _buildPanel(BuildContext context, {required String label, required VoidCallback onTap}) {
     return Material(
-      color: Theme.of(context).cardColor,
-      elevation: 4.0,
+      color: Colors.white.withAlpha(64),
+      elevation: 0.0,
       borderRadius: BorderRadius.circular(8.0),
       child: InkWell(
         borderRadius: BorderRadius.circular(8.0),
