@@ -52,6 +52,9 @@ class _MapScreenState extends State<MapScreen> {
   bool _autoCenterEnabled = true;
 
   final Distance _distance = const Distance();
+  List<double> _cumulativeDistances = [];
+  double _totalDistanceMeters = 0.0;
+  double _currentDistanceMeters = 0.0;
 
   static String _stateKey(String routeName) => 'track_state_$routeName';
 
@@ -80,6 +83,11 @@ class _MapScreenState extends State<MapScreen> {
       _currentAltitude = prefs.getDouble('${key}_alt') ?? _currentAltitude;
       _currentBearing = prefs.getDouble('${key}_bearing') ?? _currentBearing;
       _currentSatellites = prefs.getInt('${key}_satellites') ?? _currentSatellites;
+      if (_cumulativeDistances.isNotEmpty) {
+        final safeIdx = _currentSegmentIndex.clamp(0, _cumulativeDistances.length - 1);
+        _currentDistanceMeters = (_cumulativeDistances[safeIdx] + _distanceCoveredOnSegment)
+            .clamp(0.0, _totalDistanceMeters);
+      }
     });
   }
 
@@ -121,6 +129,19 @@ class _MapScreenState extends State<MapScreen> {
         final end = widget.route.points.last.wpt.time!;
         _trackDuration = end.difference(start);
       }
+
+      _cumulativeDistances = [0.0];
+      double accDist = 0.0;
+      for (int i = 0; i < widget.route.points.length - 1; i++) {
+        final p1 = widget.route.points[i];
+        final p2 = widget.route.points[i + 1];
+        accDist += _distance(
+          LatLng(p1.wpt.lat!, p1.wpt.lon!),
+          LatLng(p2.wpt.lat!, p2.wpt.lon!),
+        );
+        _cumulativeDistances.add(accDist);
+      }
+      _totalDistanceMeters = accDist;
 
       _loadTrackState();
     }
@@ -229,6 +250,7 @@ class _MapScreenState extends State<MapScreen> {
         setState(() {
           _isSimulating = false;
           _currentTrackTimeOffset = _trackDuration!;
+          _currentDistanceMeters = _totalDistanceMeters;
           _currentLocation = lastLocation;
           _currentSpeedKmph = 0.0;
           _simulationStartTime = null;
@@ -283,10 +305,17 @@ class _MapScreenState extends State<MapScreen> {
     final newBearing = p1.course ?? _currentBearing ?? 0.0;
     final newSatellites = p1.satellites ?? _currentSatellites ?? 23;
 
+    final coveredOnSeg = segDistance * t;
+    final currentDist = _cumulativeDistances.isNotEmpty
+        ? (_cumulativeDistances[idx] + coveredOnSeg).clamp(0.0, _totalDistanceMeters)
+        : 0.0;
+
     if (mounted) {
       setState(() {
         _currentTrackTimeOffset = clamped;
         _currentSegmentIndex = idx;
+        _distanceCoveredOnSegment = coveredOnSeg;
+        _currentDistanceMeters = currentDist;
         _currentLocation = newLocation;
         _currentAltitude = newAltitude;
         _currentBearing = newBearing;
@@ -311,6 +340,62 @@ class _MapScreenState extends State<MapScreen> {
       _initialTrackOffset = _currentTrackTimeOffset;
       _simulationStartTime = DateTime.now();
     }
+  }
+
+  void _seekToDistance(double meters) {
+    final points = widget.route.points;
+    if (points.length < 2 || _totalDistanceMeters <= 0) return;
+
+    final clamped = meters.clamp(0.0, _totalDistanceMeters);
+
+    int idx = 0;
+    while (idx < points.length - 2 && _cumulativeDistances[idx + 1] < clamped) {
+      idx++;
+    }
+
+    final segStartDist = _cumulativeDistances[idx];
+    final segEndDist = _cumulativeDistances[idx + 1];
+    final segLen = segEndDist - segStartDist;
+    final coveredOnSeg = (clamped - segStartDist).clamp(0.0, segLen);
+
+    double t = segLen > 0 ? coveredOnSeg / segLen : 0.0;
+    t = t.clamp(0.0, 1.0);
+
+    final p1 = points[idx];
+    final p2 = points[idx + 1];
+    final sp = LatLng(p1.wpt.lat!, p1.wpt.lon!);
+    final ep = LatLng(p2.wpt.lat!, p2.wpt.lon!);
+
+    final newLat = sp.latitude + (ep.latitude - sp.latitude) * t;
+    final newLon = sp.longitude + (ep.longitude - sp.longitude) * t;
+    final newLocation = LatLng(newLat, newLon);
+
+    final newAltitude = p1.wpt.ele ?? 234.0;
+    final newBearing = p1.course ?? _currentBearing ?? 0.0;
+    final newSatellites = p1.satellites ?? _currentSatellites ?? 23;
+    final speedKmph = _isSimulating ? _simulationSpeedKmph : 0.0;
+
+    if (mounted) {
+      setState(() {
+        _currentDistanceMeters = clamped;
+        _currentSegmentIndex = idx;
+        _distanceCoveredOnSegment = coveredOnSeg;
+        _currentLocation = newLocation;
+        _currentAltitude = newAltitude;
+        _currentBearing = newBearing;
+        _currentSatellites = newSatellites;
+      });
+    }
+
+    _setMockLocation(newLocation, speedKmph, newAltitude, newBearing, newSatellites);
+
+    if (_autoCenterEnabled) {
+      _mapController.move(newLocation, _mapController.camera.zoom);
+    }
+  }
+
+  void _nudgeDistance(double deltaMeters) {
+    _seekToDistance(_currentDistanceMeters + deltaMeters);
   }
   void _fixedSpeedSimulationTick(Timer timer) {
     if (!mounted) {
@@ -377,6 +462,7 @@ class _MapScreenState extends State<MapScreen> {
         if (mounted) {
           setState(() {
             _currentLocation = endLocation;
+            _currentDistanceMeters = _totalDistanceMeters;
             _isSimulating = false;
             _currentSpeedKmph = 0.0;
           });
@@ -401,6 +487,8 @@ class _MapScreenState extends State<MapScreen> {
     if (mounted) {
       setState(() {
         _currentLocation = newLocation;
+        _currentDistanceMeters = (_cumulativeDistances[_currentSegmentIndex] + _distanceCoveredOnSegment)
+            .clamp(0.0, _totalDistanceMeters);
         _currentAltitude = newAltitude;
         _currentBearing = newBearing;
         _currentSatellites = newSatellites;
@@ -541,10 +629,25 @@ class _MapScreenState extends State<MapScreen> {
                     final double? newSpeed = double.tryParse(speedController.text);
                     if(mounted) {
                       setState(() {
+                        final wasTrackSpeed = _useTrackSpeed;
                         _useTrackSpeed = dialogUseTrackSpeed;
                         _speedMultiplier = dialogMultiplier;
                         if (!_useTrackSpeed && newSpeed != null && newSpeed > 0) {
                           _simulationSpeedKmph = newSpeed;
+                        }
+                        if (wasTrackSpeed && !_useTrackSpeed && _cumulativeDistances.isNotEmpty) {
+                          final safeIdx = _currentSegmentIndex.clamp(0, _cumulativeDistances.length - 1);
+                          double segDist = 0.0;
+                          if (_currentLocation != null) {
+                            final sp = LatLng(
+                              widget.route.points[safeIdx].wpt.lat!,
+                              widget.route.points[safeIdx].wpt.lon!,
+                            );
+                            segDist = _distance(sp, _currentLocation!);
+                          }
+                          _distanceCoveredOnSegment = segDist;
+                          _currentDistanceMeters = (_cumulativeDistances[safeIdx] + segDist)
+                              .clamp(0.0, _totalDistanceMeters);
                         }
                         _savePreferences();
                       });
@@ -640,6 +743,54 @@ class _MapScreenState extends State<MapScreen> {
       },
     );
   }
+  void _showDistanceInputDialog() {
+    if (_totalDistanceMeters <= 0) return;
+
+    final controller = TextEditingController(
+      text: (_currentDistanceMeters / 1000).toStringAsFixed(2),
+    );
+
+    showDialog(
+      context: context,
+      builder: (context) {
+        return AlertDialog(
+          title: const Text('Дистанция трека'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              TextField(
+                controller: controller,
+                autofocus: true,
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                decoration: const InputDecoration(
+                  labelText: 'Дистанция от начала (км)',
+                ),
+              ),
+              const SizedBox(height: 12),
+              Text('Общая длина: ${(_totalDistanceMeters / 1000).toStringAsFixed(2)} км'),
+            ],
+          ),
+          actions: [
+            TextButton(
+              child: const Text('Отмена'),
+              onPressed: () => Navigator.of(context).pop(),
+            ),
+            TextButton(
+              child: const Text('OK'),
+              onPressed: () {
+                final parsedKm = double.tryParse(controller.text.replaceAll(',', '.'));
+                Navigator.of(context).pop();
+                if (parsedKm == null) return;
+                _seekToDistance(parsedKm * 1000);
+              },
+            ),
+          ],
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final routeLatLngs = widget.route.points.map((p) => LatLng(p.wpt.lat!, p.wpt.lon!)).toList();
@@ -736,11 +887,27 @@ class _MapScreenState extends State<MapScreen> {
                     label: _formatDuration(_currentTrackTimeOffset),
                     onTap: _showTimeInputDialog,
                   ),
+                  if (_totalDistanceMeters > 0) ...[
+                    const SizedBox(width: 4),
+                    _buildPanel(
+                      context,
+                      label: '${(_currentDistanceMeters / 1000).toStringAsFixed(2)} км',
+                      onTap: () {},
+                    ),
+                  ],
+                ] else if (_totalDistanceMeters > 0) ...[
+                  const SizedBox(width: 4),
+                  _buildPanel(
+                    context,
+                    label: '${(_currentDistanceMeters / 1000).toStringAsFixed(2)} км',
+                    onTap: _showDistanceInputDialog,
+                  ),
                 ],
               ],
             ),
           ),
-          if (_trackHasTimeData && _useTrackSpeed && _trackDuration != null)
+          if ((_trackHasTimeData && _useTrackSpeed && _trackDuration != null) ||
+              (!(_trackHasTimeData && _useTrackSpeed) && _totalDistanceMeters > 0))
             Positioned(
               right: 0,
               top: 0,
@@ -750,23 +917,37 @@ class _MapScreenState extends State<MapScreen> {
                 children: [
                   IconButton(
                     icon: const Icon(Icons.add),
-                    onPressed: () => _nudgeTime(const Duration(minutes: 1)),
+                    onPressed: () {
+                      if (_trackHasTimeData && _useTrackSpeed) {
+                        _nudgeTime(const Duration(minutes: 1));
+                      } else {
+                        _nudgeDistance(100.0);
+                      }
+                    },
                   ),
                   Expanded(
                     child: RotatedBox(
                       quarterTurns: 3,
                       child: Slider(
-                        value: _currentTrackTimeOffset.inMilliseconds
-                            .toDouble()
-                            .clamp(0, _trackDuration!.inMilliseconds.toDouble()),
+                        value: (_trackHasTimeData && _useTrackSpeed)
+                            ? _currentTrackTimeOffset.inMilliseconds
+                                .toDouble()
+                                .clamp(0, _trackDuration!.inMilliseconds.toDouble())
+                            : _currentDistanceMeters.clamp(0.0, _totalDistanceMeters),
                         min: 0,
-                        max: _trackDuration!.inMilliseconds.toDouble(),
+                        max: (_trackHasTimeData && _useTrackSpeed)
+                            ? _trackDuration!.inMilliseconds.toDouble()
+                            : _totalDistanceMeters,
                         onChanged: (v) {
-                          final newOffset = Duration(milliseconds: v.round());
-                          _seekToTrackTime(newOffset);
-                          if (_isSimulating) {
-                            _initialTrackOffset = _currentTrackTimeOffset;
-                            _simulationStartTime = DateTime.now();
+                          if (_trackHasTimeData && _useTrackSpeed) {
+                            final newOffset = Duration(milliseconds: v.round());
+                            _seekToTrackTime(newOffset);
+                            if (_isSimulating) {
+                              _initialTrackOffset = _currentTrackTimeOffset;
+                              _simulationStartTime = DateTime.now();
+                            }
+                          } else {
+                            _seekToDistance(v);
                           }
                         },
                       ),
@@ -774,7 +955,13 @@ class _MapScreenState extends State<MapScreen> {
                   ),
                   IconButton(
                     icon: const Icon(Icons.remove),
-                    onPressed: () => _nudgeTime(const Duration(minutes: -1)),
+                    onPressed: () {
+                      if (_trackHasTimeData && _useTrackSpeed) {
+                        _nudgeTime(const Duration(minutes: -1));
+                      } else {
+                        _nudgeDistance(-100.0);
+                      }
+                    },
                   ),
                 ],
               ),
